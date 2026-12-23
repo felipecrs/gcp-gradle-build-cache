@@ -32,6 +32,7 @@ import software.amazon.awssdk.services.s3.model.HeadBucketRequest
 import software.amazon.awssdk.services.s3.model.NoSuchBucketException
 import software.amazon.awssdk.services.s3.model.PutObjectRequest
 import software.amazon.awssdk.services.s3.model.StorageClass.REDUCED_REDUNDANCY
+import java.io.File
 import java.io.InputStream
 import kotlin.io.path.outputStream
 
@@ -42,7 +43,7 @@ class S3StorageService(
     private val client: S3Client,
     private val region: String,
     private val reducedRedundancy: Boolean,
-    private val sizeThreshold: Long = BLOB_SIZE_THRESHOLD
+    private val sizeThreshold: Long = StorageService.BLOB_SIZE_THRESHOLD
 ) : StorageService {
 
     override fun load(cacheKey: String): InputStream? {
@@ -72,6 +73,30 @@ class S3StorageService(
 
         if (contents.size > sizeThreshold) {
             logger.info("Cache item $cacheKey size is ${contents.size} and it exceeds $sizeThreshold. Will skip storing")
+            return false
+        }
+
+        val request = PutObjectRequest.builder()
+            .bucket(bucketName)
+            .key(cacheKey)
+            .apply {
+                if (reducedRedundancy) {
+                    storageClass(REDUCED_REDUNDANCY)
+                }
+            }
+            .build()
+        logger.info("Storing $cacheKey via $request")
+        return store(client, request, contents)
+    }
+
+    override fun store(cacheKey: String, contents: File): Boolean {
+        if (!isEnabled) {
+            logger.info("Not Enabled")
+            return false
+        }
+
+        if (!isPush) {
+            logger.info("No push support")
             return false
         }
 
@@ -126,7 +151,6 @@ class S3StorageService(
 
     companion object {
 
-        private const val BLOB_SIZE_THRESHOLD = 50 * 1024 * 1024L
         private const val BUFFER_SIZE = 32 * 1024 * 1024
 
         private val logger by lazy {
@@ -169,6 +193,20 @@ class S3StorageService(
         ): Boolean {
             return try {
                 client.putObject(request, RequestBody.fromBytes(contents))
+                true
+            } catch (e: Exception) {
+                logger.debug("Unable to store $request", e)
+                false
+            }
+        }
+
+        private fun store(
+            client: S3Client,
+            request: PutObjectRequest,
+            contents: File
+        ): Boolean {
+            return try {
+                client.putObject(request, RequestBody.fromFile(contents))
                 true
             } catch (e: Exception) {
                 logger.debug("Unable to store $request", e)

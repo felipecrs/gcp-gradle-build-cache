@@ -17,8 +17,13 @@
 
 package androidx.build.gradle.core
 
+import org.gradle.caching.BuildCacheEntryWriter
+import java.io.ByteArrayOutputStream
 import java.io.Closeable
+import java.io.File
 import java.io.InputStream
+import java.nio.file.Files
+import kotlin.io.path.outputStream
 
 interface StorageService : Closeable {
     /**
@@ -50,6 +55,14 @@ interface StorageService : Closeable {
     fun store(cacheKey: String, contents: ByteArray): Boolean
 
     /**
+     * Stores an entity into the storage.
+     * @param cacheKey is the unique key that can identify a resource that needs to be stored.
+     * @param contents is a [File] containing the entity, which lets large entries be
+     * streamed into the storage without being held in memory.
+     */
+    fun store(cacheKey: String, contents: File): Boolean = store(cacheKey, contents.readBytes())
+
+    /**
      * Removes an entity from storage.
      * @param cacheKey is the unique key that can identify a resource that needs to be removed.
      */
@@ -59,4 +72,37 @@ interface StorageService : Closeable {
      * Checks of the current configuration is valid. Throws an exception if the state is bad.
      */
     fun validateConfiguration()
+
+    companion object {
+        /**
+         * Entries bigger than this size are handled through a file, instead of being held
+         * in memory.
+         */
+        const val BLOB_SIZE_THRESHOLD = 50 * 1024 * 1024L
+    }
+}
+
+/**
+ * Stores a build cache entry written by [writer] into the storage. Entries bigger than
+ * [StorageService.BLOB_SIZE_THRESHOLD] are first written to a temporary file, so they
+ * are never fully held in memory.
+ */
+fun StorageService.store(cacheKey: String, writer: BuildCacheEntryWriter) {
+    if (writer.size > StorageService.BLOB_SIZE_THRESHOLD) {
+        val path = FileHandleInputStream.create()
+        try {
+            path.outputStream().use {
+                writer.writeTo(it)
+            }
+            store(cacheKey, path.toFile())
+        } finally {
+            Files.deleteIfExists(path)
+        }
+    } else {
+        val output = ByteArrayOutputStream()
+        output.use {
+            writer.writeTo(output)
+        }
+        store(cacheKey, output.toByteArray())
+    }
 }
