@@ -1,0 +1,36 @@
+services:
+  floci-gcp:
+    image: floci/floci-gcp:latest
+    # Generated URLs (resumable upload sessions) must point at the intercepted
+    # hostname, which the Gradle daemon reaches through the local nginx proxy.
+    environment:
+      FLOCI_GCP_BASE_URL: https://storage.googleapis.com
+      # The plugin uploads large entries in a single request; the default body
+      # limit (512 MB) is smaller than the large test entry.
+      FLOCI_GCP_MAX_REQUEST_SIZE: "1024"
+
+  runner:
+    build: .
+    depends_on:
+      floci-gcp:
+        condition: service_healthy
+    environment:
+      COMMITS: ${COMMITS}
+      STORE_HEAP: ${STORE_HEAP:-512m}
+      LOAD_HEAP: ${LOAD_HEAP:-128m}
+      LARGE_MB: ${LARGE_MB:-512}
+      MEDIUM_MB: ${MEDIUM_MB:-48}
+    # The google-cloud-storage client and the plugin's token check hardcode
+    # storage.googleapis.com and www.googleapis.com over HTTPS. Both are pinned to
+    # this container, where nginx serves them: storage is proxied to the emulator,
+    # the token check is answered locally.
+    extra_hosts:
+      - "storage.googleapis.com:127.0.0.1"
+      - "www.googleapis.com:127.0.0.1"
+    volumes:
+      - ${GIT_DIR}:/repo-git:ro
+      - ./results:/work/results
+      - gradle-home:/work/gradle-home
+
+volumes:
+  gradle-home:
