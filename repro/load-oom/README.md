@@ -73,6 +73,7 @@ Environment variables on `docker compose` (defaults in `docker-compose.yml`):
 | `LOAD_HEAP` | `128m` | Daemon heap for load phases |
 | `LARGE_MB` | `512` | Large entry size (store OOM demo) |
 | `MEDIUM_MB` | `48` | Medium entry size (load OOM demo, must stay under the 50 MiB threshold) |
+| `FILL_MB` | `0` | MiB held live in the daemon heap during the store phases only, so a store runs against a nearly-full daemon like a real build's working set |
 
 ## Requirements
 

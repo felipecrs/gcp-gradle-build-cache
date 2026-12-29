@@ -2,7 +2,14 @@ import org.gradle.api.file.RegularFileProperty
 import org.gradle.api.provider.Property
 import org.gradle.api.tasks.CacheableTask
 import org.gradle.api.tasks.Input
+import org.gradle.api.tasks.Internal
 import org.gradle.api.tasks.OutputFile
+
+// Holds the fill for the rest of the build, so the cache store runs with this
+// much heap already occupied, like a real build's own working set does.
+object HeapFill {
+    val held = mutableListOf<ByteArray>()
+}
 
 // Writes sizeMb MiB of incompressible (random) data, so the packed cache entry is
 // about as big as the output file itself.
@@ -10,6 +17,11 @@ import org.gradle.api.tasks.OutputFile
 abstract class GenerateTask : DefaultTask() {
     @get:Input
     abstract val sizeMb: Property<Int>
+
+    // Not an @Input: the fill must not change the cache key, or the load phases
+    // would miss the entries the store phases wrote.
+    @get:Internal
+    abstract val fillMb: Property<Int>
 
     @get:OutputFile
     abstract val outputFile: RegularFileProperty
@@ -31,9 +43,14 @@ abstract class GenerateTask : DefaultTask() {
                 remaining -= chunk
             }
         }
+        val fill = fillMb.get()
+        if (fill > 0) {
+            HeapFill.held += ByteArray(fill * 1024 * 1024)
+        }
     }
 }
 
 tasks.register<GenerateTask>("generate") {
     sizeMb.set(providers.gradleProperty("sizeMb").get().toInt())
+    fillMb.set(providers.gradleProperty("fillMb").orElse("0").get().toInt())
 }

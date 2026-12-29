@@ -20,6 +20,7 @@ services:
       LOAD_HEAP: ${LOAD_HEAP:-128m}
       LARGE_MB: ${LARGE_MB:-512}
       MEDIUM_MB: ${MEDIUM_MB:-48}
+      FILL_MB: ${FILL_MB:-0}
     # The google-cloud-storage client and the plugin's token check hardcode
     # storage.googleapis.com and www.googleapis.com over HTTPS. Both are pinned to
     # this container, where nginx serves them: storage is proxied to the emulator,

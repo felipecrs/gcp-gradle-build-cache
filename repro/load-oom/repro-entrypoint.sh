@@ -19,16 +19,21 @@
 # fix, such entries were read whole into the daemon heap (plus a 32 MiB buffer per
 # stream). LARGE_MB stays above it: before the store fix, such entries were
 # buffered whole (twice) on store.
+#
+# FILL_MB (default 0) is held live in the heap during the store phases only: it
+# models the working set of a real build, so a store can be measured against a
+# nearly-full daemon, the shape production OOMs happen in.
 set -euo pipefail
 
 STORE_HEAP="${STORE_HEAP:-512m}"
 LOAD_HEAP="${LOAD_HEAP:-128m}"
 LARGE_MB="${LARGE_MB:-512}"
 MEDIUM_MB="${MEDIUM_MB:-48}"
+FILL_MB="${FILL_MB:-0}"
 RESULTS=/work/results
 mkdir -p "$RESULTS"
 
-echo "config: STORE_HEAP=$STORE_HEAP LOAD_HEAP=$LOAD_HEAP LARGE_MB=${LARGE_MB}MiB MEDIUM_MB=${MEDIUM_MB}MiB"
+echo "config: STORE_HEAP=$STORE_HEAP LOAD_HEAP=$LOAD_HEAP LARGE_MB=${LARGE_MB}MiB MEDIUM_MB=${MEDIUM_MB}MiB FILL_MB=${FILL_MB}MiB"
 echo
 
 # ---------------------------------------------------------------------------
@@ -151,7 +156,9 @@ run_phase() {
   if [ "$kind" = prime ]; then
     timeout 600 "$dir/gradlew" help --stacktrace --console=plain --project-dir "$dir" >"$log" 2>&1
   else
-    timeout 900 "$dir/gradlew" generate -PsizeMb="$size" --stacktrace --console=plain --project-dir "$dir" >"$log" 2>&1
+    local fill_prop=""
+    [ "$kind" = store ] && fill_prop="-PfillMb=$FILL_MB"
+    timeout 900 "$dir/gradlew" generate -PsizeMb="$size" $fill_prop --stacktrace --console=plain --project-dir "$dir" >"$log" 2>&1
   fi
   local rc=$?
   set -e
