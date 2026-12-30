@@ -202,6 +202,84 @@ run_phase() {
   rm -rf "$dir"
 }
 
+# Counts spill warns in nginx's error log: the paced object download (48 MiB
+# through the limit_rate location) is the only request in this phase large
+# enough to overflow nginx's proxy buffers, and the warn
+# "an upstream response is buffered to a temporary file" is written the
+# moment the download starts, so a count above the phase's baseline means the
+# download is in flight. (The temp file itself is created with O_TMPFILE and
+# never has a directory entry, so it cannot be watched.)
+spill_warns() {
+  grep -F "an upstream response is buffered to a temporary file" /var/log/nginx/error.log 2>/dev/null | wc -l
+}
+
+# Loads the medium entry with the object download cut mid-stream: nginx is
+# stopped while the transfer is in flight. The build must still pass with the
+# task executed locally, and the phase after this one must come FROM-CACHE.
+run_trunc_phase() {
+  local tag=$1 src=$2 bucket=$3 m2=$4 size=$5 heap=$6
+  local log="$RESULTS/$tag-load-medium-trunc.log"
+  local dir="/work/projects/$tag-load-medium-trunc"
+  render_project "$dir" "$heap" "$bucket" "$m2" "$src"
+
+  echo "------------------------------------------------------------------------"
+  echo "running: $tag load-medium-trunc (entry ${size}MiB, daemon heap $heap, download cut mid-stream)"
+
+  set +e
+  local base_warns
+  base_warns=$(spill_warns)
+  timeout 900 "$dir/gradlew" generate -PsizeMb="$size" --stacktrace --console=plain --project-dir "$dir" >"$log" 2>&1 &
+  local gradle_pid=$!
+
+  local i cut=0
+  for i in $(seq 1 3000); do
+    kill -0 "$gradle_pid" 2>/dev/null || break
+    if [ "$(spill_warns)" -gt "$base_warns" ]; then
+      cut=1
+      break
+    fi
+    sleep 0.2
+  done
+
+  if [ "$cut" = 1 ]; then
+    sleep 1
+    nginx -s stop -c /etc/nginx/nginx-repro.conf
+    sleep 1
+    for i in 1 2 3 4 5; do
+      nginx -c /etc/nginx/nginx-repro.conf && break
+      sleep 1
+    done
+  fi
+  wait "$gradle_pid"
+  local rc=$?
+  set -e
+
+  grep -m1 "To honour the JVM settings" "$log" || true
+
+  local verdict
+  if [ "$cut" != 1 ]; then
+    verdict="no in-flight transfer found to cut (see log)"
+  elif [ $rc -eq 0 ] && grep -q "Could not load entry" "$log"; then
+    verdict="ok: download cut mid-stream, Gradle logged the failure and the task ran locally"
+  elif [ $rc -eq 0 ] && grep -q "Unable to load Blob" "$log"; then
+    verdict="cut hit the blob open, not the stream (rerun needed)"
+  elif [ $rc -eq 0 ] && grep -q "FROM-CACHE" "$log"; then
+    verdict="UNEXPECTED: FROM-CACHE despite the cut"
+  elif [ $rc -eq 0 ]; then
+    verdict="UNEXPECTED: no cache failure and no FROM-CACHE (see log)"
+  elif grep -qE "OutOfMemoryError|Java heap space" "$log"; then
+    verdict="OOM (see log)"
+  else
+    verdict="FAILED (see log)"
+  fi
+
+  echo "  Gradle's reaction (from $tag-load-medium-trunc.log):"
+  grep -m1 -A4 "Could not load entry" "$log" | sed 's/^/    /' || true
+  grep -m1 "build cache was disabled during the build" "$log" | sed 's/^/    /' || true
+  record "$tag" "load-med-trunc" "$heap" "$verdict"
+  rm -rf "$dir"
+}
+
 # ---------------------------------------------------------------------------
 # The matrix
 # ---------------------------------------------------------------------------
@@ -234,8 +312,17 @@ for pair in $COMMITS; do
   run_phase "$tag" "$src" "$bucket" "$m2" prime        0            "$LOAD_HEAP"  prime
   run_phase "$tag" "$src" "$bucket" "$m2" load-medium  "$MEDIUM_MB" "$LOAD_HEAP"  load
   run_phase "$tag" "$src" "$bucket" "$m2" load-large   "$LARGE_MB"  "$LOAD_HEAP"  load
+
+  # The truncation arm: cut one download mid-stream, then prove the next
+  # lookup still loads.
+  if [ "$tag" = trunc ]; then
+    run_trunc_phase "$tag" "$src" "$bucket" "$m2" "$MEDIUM_MB" "$LOAD_HEAP"
+    run_phase "$tag" "$src" "$bucket" "$m2" load-medium-again "$MEDIUM_MB" "$LOAD_HEAP" load
+  fi
   echo
 done
+
+cp /var/log/nginx/access.log "$RESULTS/nginx-access.log" 2>/dev/null || true
 
 echo "========================================================================"
 echo "SUMMARY"
